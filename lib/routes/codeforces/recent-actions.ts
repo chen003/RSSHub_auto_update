@@ -1,6 +1,8 @@
-import { Route } from '@/types';
-import got from '@/utils/got';
 import { load } from 'cheerio';
+
+import type { Route } from '@/types';
+import ofetch from '@/utils/ofetch';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/recent-actions/:minrating?',
@@ -22,7 +24,7 @@ export const route: Route = {
         },
     ],
     name: 'Recent actions',
-    maintainers: [],
+    maintainers: ['ftiasch'],
     handler,
     url: 'codeforces.com/recent-actions',
 };
@@ -30,10 +32,10 @@ export const route: Route = {
 async function handler(ctx) {
     const minRating = ctx.req.param('minrating') || 1;
 
-    const rsp = await got.get('https://codeforces.com/api/recentActions?maxCount=100').json();
+    const rsp = await ofetch('https://codeforces.com/api/recentActions?maxCount=100');
 
     const actions = rsp.result.map((action) => {
-        const pubDate = new Date(action.timeSeconds * 1000);
+        const pubDate = parseDate(action.timeSeconds, 'X');
 
         const blog = action.blogEntry;
         const blogId = blog.id;
@@ -51,7 +53,6 @@ async function handler(ctx) {
         }
         return {
             title: `@${blog.authorHandle} posted "${blogTitle}"`,
-            description: blogTitle,
             pubDate,
             link: `https://codeforces.com/blog/entry/${blogId}`,
             rating: blog.rating,

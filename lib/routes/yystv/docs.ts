@@ -1,7 +1,9 @@
-import { Route } from '@/types';
-import got from '@/utils/got';
 import { load } from 'cheerio';
-import { parseRelativeDate } from '@/utils/parse-date';
+
+import type { DataItem, Route } from '@/types';
+import ofetch from '@/utils/ofetch';
+
+import { fetchDataItemCached, getArticleList } from './fetcher';
 
 export const route: Route = {
     path: '/docs',
@@ -21,39 +23,31 @@ export const route: Route = {
             source: ['yystv.cn/docs'],
         },
     ],
-    name: '游研社 - 全部文章',
-    maintainers: ['HaitianLiu'],
+    name: '全部文章',
+    maintainers: ['HaitianLiu', 'yy4382'],
     handler,
     url: 'yystv.cn/docs',
 };
 
 async function handler() {
-    const url = `https://www.yystv.cn/docs`;
-    const response = await got({
-        method: 'get',
-        url,
-    });
+    const url = 'https://www.yystv.cn/docs';
+    const response = await ofetch(url);
 
-    const data = response.data;
-    const $ = load(data);
+    const $ = load(response);
 
-    const items = $('.list-container li')
-        .slice(0, 18)
-        .map(function () {
-            const info = {
-                title: $('.list-article-title', this).text(),
-                link: 'https://www.yystv.cn' + $('a', this).attr('href'),
-                pubDate: parseRelativeDate($('.c-999', this).text()),
-                author: $('.handler-author-link', this).text(),
-                description: $('.list-article-intro', this).text(),
-            };
-            return info;
-        })
-        .get();
+    const items = (await Promise.all(
+        getArticleList($).map((item) =>
+            fetchDataItemCached(item.link, (articleContent) => {
+                const $ = load(articleContent);
+                item.description = $('#main section.article-section .doc-content > div').html() || item.description;
+                return item;
+            })
+        )
+    )) satisfies DataItem[];
 
     return {
         title: '游研社-' + $('title').text(),
-        link: `https://www.yystv.cn/docs`,
+        link: 'https://www.yystv.cn/docs',
         item: items,
     };
 }

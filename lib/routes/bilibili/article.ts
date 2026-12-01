@@ -1,8 +1,20 @@
-import { Route } from '@/types';
+import type { CheerioAPI } from 'cheerio';
+import { load } from 'cheerio';
+
+import type { Route } from '@/types';
+import cacheGeneral from '@/utils/cache';
 import got from '@/utils/got';
+import { parseDate } from '@/utils/time';
+
 import cache from './cache';
 
-import { parseDate } from '@/utils/parse-date';
+const getOpusPubDate = ($: CheerioAPI) => {
+    const prefix = 'window.__INITIAL_STATE__=';
+    const stateScript = $(`script:contains("${prefix}")`).text();
+    const state = JSON.parse(stateScript.slice(prefix.length, stateScript.lastIndexOf(';(function')));
+    return parseDate(state.detail.modules.find((module) => module.module_author).module_author.pub_ts, 'X');
+};
+
 export const route: Route = {
     path: '/user/article/:uid',
     categories: ['social-media'],
@@ -10,7 +22,7 @@ export const route: Route = {
     parameters: { uid: '用户 id, 可在 UP 主主页中找到' },
     features: {
         requireConfig: false,
-        requirePuppeteer: false,
+        requirePuppeteer: true,
         antiCrawler: false,
         supportBT: false,
         supportPodcast: false,
@@ -21,8 +33,8 @@ export const route: Route = {
             source: ['space.bilibili.com/:uid'],
         },
     ],
-    name: 'UP 主专栏',
-    maintainers: ['lengthmin', 'Qixingchen'],
+    name: 'UP 主图文',
+    maintainers: ['lengthmin', 'Qixingchen', 'hyoban'],
     handler,
 };
 
@@ -31,27 +43,52 @@ async function handler(ctx) {
     const name = await cache.getUsernameFromUID(uid);
     const response = await got({
         method: 'get',
-        url: `https://api.bilibili.com/x/space/article?mid=${uid}&pn=1&ps=10&sort=publish_time&jsonp=jsonp`,
+        url: `https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space?host_mid=${uid}`,
         headers: {
-            Referer: `https://space.bilibili.com/${uid}/`,
+            Referer: `https://space.bilibili.com/${uid}/article`,
         },
     });
     const data = response.data.data;
-    const title = `${name} 的 bilibili 专栏`;
+    const title = `${name} 的 bilibili 图文`;
     const link = `https://space.bilibili.com/${uid}/article`;
-    const description = `${name} 的 bilibili 专栏`;
+    const description = `${name} 的 bilibili 图文`;
+    const cookie = await cache.getCookie();
+
     const item = await Promise.all(
-        data.articles.map(async (item) => {
-            const { url: art_url, description: eDescription } = await cache.getArticleDataFromCvid(item.id, uid);
-            const publishDate = parseDate(item.publish_time * 1000);
-            const single = {
-                title: item.title,
-                link: art_url,
-                description: eDescription,
-                pubDate: publishDate,
-            };
-            return single;
-        })
+        data.items
+            .map((item) => {
+                const url = new URL(item.jump_url, 'https://www.bilibili.com');
+                // only send the cookie to bilibili.com hosts
+                return url.protocol === 'https:' && (url.hostname === 'bilibili.com' || url.hostname.endsWith('.bilibili.com')) ? { item, link: url.href } : undefined;
+            })
+            .filter((entry) => entry !== undefined)
+            .map(async ({ item, link }) => {
+                const data = await cacheGeneral.tryGet<string>(
+                    link,
+                    async () =>
+                        (
+                            await got({
+                                method: 'get',
+                                url: link,
+                                headers: {
+                                    Referer: `https://space.bilibili.com/${uid}/article`,
+                                    Cookie: cookie,
+                                },
+                            })
+                        ).data
+                );
+
+                const $ = load(data);
+                const description = $('.opus-module-content').html();
+
+                const single = {
+                    title: item.content,
+                    link,
+                    description: description || item.content,
+                    pubDate: getOpusPubDate($),
+                };
+                return single;
+            })
     );
     return {
         title,

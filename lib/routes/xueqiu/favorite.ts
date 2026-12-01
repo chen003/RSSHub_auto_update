@@ -1,7 +1,10 @@
-import { Route } from '@/types';
-import got from '@/utils/got';
 import queryString from 'query-string';
-import { parseDate } from '@/utils/parse-date';
+
+import { parseToken } from '@/routes/xueqiu/cookies';
+import type { Route } from '@/types';
+import got from '@/utils/got';
+import ofetch from '@/utils/ofetch';
+import { parseDate } from '@/utils/time';
 
 export const route: Route = {
     path: '/favorite/:id',
@@ -29,34 +32,43 @@ export const route: Route = {
 async function handler(ctx) {
     const id = ctx.req.param('id');
 
-    const res1 = await got({
-        method: 'get',
-        url: 'https://xueqiu.com/',
-    });
-    const token = res1.headers['set-cookie'].find((s) => s.startsWith('xq_a_token=')).split(';')[0];
-
+    const link = `https://xueqiu.com/u/${id}`;
+    const token = await parseToken();
     const res2 = await got({
         method: 'get',
-        url: 'https://xueqiu.com/favorites.json',
+        url: 'https://api.xueqiu.com/favorites.json',
         searchParams: queryString.stringify({
             userid: id,
         }),
         headers: {
             Cookie: token,
-            Referer: `https://xueqiu.com/u/${id}`,
+            Referer: link,
         },
     });
     const data = res2.data.list;
 
+    const {
+        user: { screen_name },
+    } = await ofetch('https://api.xueqiu.com/statuses/original/show.json', {
+        query: {
+            user_id: id,
+        },
+        headers: {
+            Cookie: token,
+            Referer: link,
+        },
+    });
+
     return {
-        title: `ID: ${id} 的雪球收藏动态`,
-        link: `https://xueqiu.com/u/${id}`,
-        description: `ID: ${id} 的雪球收藏动态`,
+        title: `${screen_name} 的雪球收藏动态`,
+        link,
+        description: `${screen_name} 的雪球收藏动态`,
         item: data.map((item) => ({
             title: item.title,
             description: item.description,
             pubDate: parseDate(item.created_at),
             link: `https://xueqiu.com${item.target}`,
         })),
+        allowEmpty: true,
     };
 }
