@@ -1,0 +1,75 @@
+# Added in this fork; not part of upstream RSSHub.
+#
+# Vercel no longer puts a new production build live by itself
+# ("Auto-assign Custom Production Domains" is off for the rsshub-chen project).
+# After each successful production build, this workflow fetches a few feeds
+# from the build's own URL and promotes the build only if they all work.
+# If any feed fails, the version that is live now keeps serving, and the
+# failed run shows up in Actions (GitHub emails you about it).
+name: Vercel update gate
+
+on:
+    repository_dispatch:
+        types:
+            - vercel.deployment.success
+    workflow_dispatch:
+        inputs:
+            url:
+                description: Deployment URL to test and promote, e.g. https://rsshub-chen-xxxx-chen003s-projects.vercel.app
+                required: true
+
+concurrency:
+    group: vercel-update-gate
+
+permissions: {}
+
+jobs:
+    test-and-promote:
+        if: github.event_name == 'workflow_dispatch' || github.event.client_payload.environment == 'production'
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        env:
+            VERCEL_TEAM_ID: team_ATeKNb1x9wTnhfh8sAx6fTyM
+            VERCEL_PROJECT_ID: prj_SnTwyuGmTGTlztWCAEbOEQSXtBhL
+            DEPLOYMENT_URL: ${{ github.event.client_payload.url || inputs.url }}
+            DEPLOYMENT_ID: ${{ github.event.client_payload.id }}
+        steps:
+            - name: Fetch feeds from the new build
+              run: |
+                  base="${DEPLOYMENT_URL%/}"
+                  case "$base" in http*) ;; *) base="https://$base" ;; esac
+                  echo "BASE=$base" >> "$GITHUB_ENV"
+                  echo "Testing $base"
+                  check() {
+                      for attempt in 1 2 3; do
+                          code=$(curl -s -m 60 -o body.txt -w '%{http_code}' "$base$1") || code=000
+                          if [ "$code" = 200 ] && grep -q -- "$2" body.txt; then
+                              echo "OK  $1"
+                              return 0
+                          fi
+                          reason=$(sed 's/<[^>]*>/ /g' body.txt | tr -s ' \n' ' ' | grep -o 'Error Message:.\{0,200\}' | head -1)
+                          echo "attempt $attempt: $1 -> HTTP $code $reason"
+                          sleep 20
+                      done
+                      echo "::error::$1 failed on the new build ($base)"
+                      return 1
+                  }
+                  failed=0
+                  check /healthz ok || failed=1
+                  check /pixiv/user/illustfollows '<rss' || failed=1
+                  check /bilibili/followings/video/33556343 '<rss' || failed=1
+                  exit $failed
+
+            - name: Put the build live
+              env:
+                  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+              run: |
+                  id="$DEPLOYMENT_ID"
+                  if [ -z "$id" ]; then
+                      host="${BASE#https://}"
+                      id=$(curl -sf -H "Authorization: Bearer $VERCEL_TOKEN" \
+                          "https://api.vercel.com/v13/deployments/$host?teamId=$VERCEL_TEAM_ID" | jq -r .id)
+                  fi
+                  curl -sf -X POST -H "Authorization: Bearer $VERCEL_TOKEN" \
+                      "https://api.vercel.com/v10/projects/$VERCEL_PROJECT_ID/promote/$id?teamId=$VERCEL_TEAM_ID"
+                  echo "Promoted $id ($BASE) to production"
